@@ -50,17 +50,46 @@ export function saveCustomGuide(guide: OAuthGuide): void {
   }
 }
 
+export function encodeGuidePayload(guide: OAuthGuide): string {
+  try {
+    const jsonStr = JSON.stringify(guide);
+    return btoa(encodeURIComponent(jsonStr))
+      .replace(/\+/g, '-')
+      .replace(/\//g, '_')
+      .replace(/=+$/, '');
+  } catch (e) {
+    console.error('Failed to encode guide payload:', e);
+    return '';
+  }
+}
+
+export function decodeGuidePayload(encodedParam: string): OAuthGuide | null {
+  try {
+    let cleaned = encodedParam.trim().replace(/\s/g, '+').replace(/-/g, '+').replace(/_/g, '/');
+    while (cleaned.length % 4 !== 0) {
+      cleaned += '=';
+    }
+    const jsonStr = decodeURIComponent(atob(cleaned));
+    return JSON.parse(jsonStr) as OAuthGuide;
+  } catch (e) {
+    console.warn('Could not decode guide payload:', e);
+    return null;
+  }
+}
+
 export function findGuideBySlug(slug: string, encodedParam?: string | null): OAuthGuide | undefined {
   // 1. Check URL-encoded guide payload if provided
   if (encodedParam) {
-    try {
-      const decodedJson = decodeURIComponent(atob(encodedParam));
-      const parsed: OAuthGuide = JSON.parse(decodedJson);
-      if (parsed && parsed.slug === slug) {
-        return parsed;
+    const parsed = decodeGuidePayload(encodedParam);
+    if (parsed) {
+      if (!parsed.slug) {
+        parsed.slug = slug;
       }
-    } catch (e) {
-      console.warn('Could not parse encoded guide parameter:', e);
+      // Auto-persist into localStorage so the recipient now has it in their library!
+      if (typeof window !== 'undefined') {
+        saveCustomGuide(parsed);
+      }
+      return parsed;
     }
   }
 
@@ -95,14 +124,12 @@ export function generateShareableUrl(guide: OAuthGuide): string {
     return `${origin}/guides/${guide.slug}`;
   }
 
-  // For custom generated guides, encode the guide JSON into base64 url query param
-  try {
-    const jsonStr = JSON.stringify(guide);
-    const encoded = btoa(encodeURIComponent(jsonStr));
+  // For custom generated guides, encode the guide JSON into URL-safe base64 query param
+  const encoded = encodeGuidePayload(guide);
+  if (encoded) {
     return `${origin}/guides/${guide.slug}?data=${encoded}`;
-  } catch {
-    return `${origin}/guides/${guide.slug}`;
   }
+  return `${origin}/guides/${guide.slug}`;
 }
 
 export function exportGuideToMarkdown(guide: OAuthGuide): string {
@@ -215,3 +242,4 @@ ${guide.verificationAudit.whatRemainsUncertain.map((u) => `- ❓ ${u}`).join('\n
 *Exported from OAuth Compass — Built for AI Agent Engineers.*
 `;
 }
+

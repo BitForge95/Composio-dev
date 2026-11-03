@@ -46,3 +46,4 @@ export function ConfidenceBadge({ confidence, className = '', showIcon = true }:
     </span>
   );
 }
+

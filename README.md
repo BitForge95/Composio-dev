@@ -110,15 +110,20 @@ flowchart TD
    - Normalizes the target domain and executes real HTTP `GET` requests with a 4-second timeout using native Node.js `AbortController`.
    - Probes RFC 8414 (`/.well-known/oauth-authorization-server`) and OpenID Connect Discovery (`/.well-known/openid-configuration`).
    - Extracts real authorization endpoints, token endpoints, supported scopes, and PKCE challenge methods.
-2. **Phase 2: Live Documentation Retrieval**
-   - Fetches developer documentation via Jina Reader (`https://r.jina.ai/https://<domain>/docs`) with a 4.5-second timeout, extracting clean markdown without executing heavy client-side JavaScript.
-3. **Phase 3: Grounded LLM Synthesis & Reviewer Drafting**
-   - Calls the Gemini API (`gemini-2.5-flash`) with `tools: [{ googleSearch: {} }]`.
-   - Passes live probe results, scraped documentation, and the developer's specific `intendedUseCase`.
-   - Strictly enforces epistemic honesty: if an approval wait time or form layout is not publicly documented, it must be labeled `Unverified / Behind Auth Wall` and documented in `whatRemainsUncertain`.
+2. **Phase 2: Parallelized Live Documentation Retrieval (`fetchDocsViaJina`)**
+   - Uses `Promise.any` across candidate developer doc URLs (`https://developer.${domain}`, `https://${domain}/developers`, `https://${domain}/docs`) via Jina Reader (`https://r.jina.ai/...`) with an individual 4-second `AbortController` timeout per URL.
+   - Resolves with the fastest responding documentation payload without waiting for sequential timeouts.
+3. **Phase 3: Two-Stage Gemini 2.5 Flash Synthesis & Reviewer Drafting**
+   - **Stage A (Grounded Search):** Calls Gemini API (`gemini-2.5-flash`) with `tools: [{ googleSearch: {} }]` and `temperature: 0.2` without specifying `responseMimeType` to prevent the Gemini API conflict where combining Google Search Grounding with JSON mode throws HTTP 400. Sets `telemetry.geminiGroundingUsed = true`.
+   - **Stage B (Strict JSON Retry):** If Stage A returns an error, the system automatically falls back to an immediate retry without `tools` and with `responseMimeType: "application/json"`.
+   - **Multi-Part Concatenation:** Concatenates all parts in `content.parts` to handle distributed output chunks returned during grounded search.
+   - Enforces epistemic separation: if an approval wait time or form layout is not publicly documented, it must be labeled `Unverified / Behind Auth Wall` and documented in `whatRemainsUncertain`.
    - Generates tailored reviewer justifications and privacy policy clauses specifically defending the agent's minimal scope set.
 4. **Phase 4: Resilient Fallback Engine**
-   - If `GEMINI_API_KEY` is not yet configured, the system executes the real HTTP probes, collects live response times and HTTP statuses, and generates a structured, verified guide from live probe data and established OAuth patterns.
+   - If `GEMINI_API_KEY` is absent or both Gemini stages fail, the system runs the real live HTTP probes, logs network telemetry, and generates a structured, verified guide from live probe data and established OAuth patterns.
+5. **Zero-Database Shareable URL Flow**
+   - Custom generated guides are encoded into URL-safe Base64 (`encodeGuidePayload`) with query string resilience (restoring `+` converted to spaces and repairing padding).
+   - Opening a shareable link in any browser automatically parses the payload and persists the guide to `localStorage` so the recipient immediately sees the full guide and adds it to their local library.
 
 ---
 
@@ -207,3 +212,4 @@ npm start
 ---
 
 *OAuth Compass — Built for Lead AI Product Architects & Staff Integrations Engineers.*
+

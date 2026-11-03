@@ -135,20 +135,20 @@ async function probeSingleEndpoint(url: string): Promise<ProbeResult> {
   }
 }
 
-// Live Probe Phase 2: Jina Reader doc fetcher
-async function fetchDocsViaJina(domain: string, appName: string): Promise<string> {
-  const targetUrls = [
-    `https://${domain}/docs`,
+// Live Probe Phase 2: Jina Reader doc fetcher (Parallelized with Promise.any)
+async function fetchDocsViaJina(domain: string): Promise<string> {
+  const candidateUrls = [
     `https://developer.${domain}`,
-    `https://${domain}/developers`
+    `https://${domain}/developers`,
+    `https://${domain}/docs`
   ];
 
-  for (const docUrl of targetUrls) {
-    try {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 4500);
+  const fetchCandidate = async (url: string): Promise<string> => {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 4000);
 
-      const jinaUrl = `https://r.jina.ai/${docUrl}`;
+    try {
+      const jinaUrl = `https://r.jina.ai/${url}`;
       const res = await fetch(jinaUrl, {
         headers: {
           Accept: 'text/plain',
@@ -159,19 +159,28 @@ async function fetchDocsViaJina(domain: string, appName: string): Promise<string
 
       clearTimeout(timeoutId);
 
-      if (res.ok) {
-        const text = await res.text();
-        if (text && text.length > 200) {
-          // Truncate to reasonable context window for LLM
-          return text.slice(0, 15000);
-        }
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
       }
-    } catch {
-      // Continue to next URL candidate
-    }
-  }
 
-  return '';
+      const text = await res.text();
+      if (!text || text.length < 200) {
+        throw new Error('Response body empty or too short');
+      }
+
+      // Truncate to reasonable context window for LLM
+      return text.slice(0, 15000);
+    } catch (err) {
+      clearTimeout(timeoutId);
+      throw err;
+    }
+  };
+
+  try {
+    return await Promise.any(candidateUrls.map(fetchCandidate));
+  } catch {
+    return '';
+  }
 }
 
 // Clean JSON response from Gemini
@@ -422,7 +431,7 @@ export async function POST(req: NextRequest) {
     ]);
 
     // Phase 2: Live Documentation Scrape
-    const jinaMarkdown = await fetchDocsViaJina(domain, appName);
+    const jinaMarkdown = await fetchDocsViaJina(domain);
 
     const telemetry: InvestigationTelemetry = {
       domain,
@@ -561,26 +570,49 @@ SCHEMA TO RETURN (Valid JSON only):
   }
 }`;
 
-      // Call Gemini 2.5 Flash API with search grounding
+      // Two-Stage Gemini Request Pipeline
       const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`;
 
-      const geminiRes = await fetch(geminiUrl, {
+      // Stage A: Grounded Search (without responseMimeType to prevent Gemini 400 conflict)
+      let geminiRes = await fetch(geminiUrl, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           contents: [{ role: 'user', parts: [{ text: prompt }] }],
           tools: [{ googleSearch: {} }],
           generationConfig: {
-            temperature: 0.2,
-            responseMimeType: 'application/json'
+            temperature: 0.2
           }
         })
       });
 
+      if (geminiRes.ok) {
+        telemetry.geminiGroundingUsed = true;
+      } else {
+        const stageAErr = await geminiRes.text();
+        console.warn(
+          `Stage A (Grounded Search) returned HTTP ${geminiRes.status}: ${stageAErr}. Retrying Stage B (Strict JSON without tools)...`
+        );
+
+        // Stage B: Strict JSON Retry without tools
+        geminiRes = await fetch(geminiUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [{ role: 'user', parts: [{ text: prompt }] }],
+            generationConfig: {
+              temperature: 0.2,
+              responseMimeType: 'application/json'
+            }
+          })
+        });
+      }
+
       if (!geminiRes.ok) {
-        // Fallback to standard model without responseMimeType if not supported or status error
-        const errBody = await geminiRes.text();
-        console.warn(`Gemini 2.5 Flash returned ${geminiRes.status}: ${errBody}. Trying standard fallback.`);
+        const stageBErr = await geminiRes.text();
+        console.warn(
+          `Stage B (Strict JSON) also failed with HTTP ${geminiRes.status}: ${stageBErr}. Falling back to structured probe synthesis.`
+        );
         const fallbackGuide = createFallbackGuide(appName, domain, cleanUseCase, telemetry);
         return NextResponse.json({
           success: true,
@@ -590,9 +622,12 @@ SCHEMA TO RETURN (Valid JSON only):
       }
 
       const geminiData = await geminiRes.json();
-      telemetry.geminiGroundingUsed = true;
+      const parts = geminiData.candidates?.[0]?.content?.parts || [];
+      const candidate = parts
+        .map((p: { text?: string }) => p.text || '')
+        .join('\n')
+        .trim();
 
-      const candidate = geminiData.candidates?.[0]?.content?.parts?.[0]?.text;
       if (!candidate) {
         throw new Error('Gemini response candidate text is empty');
       }
@@ -638,3 +673,4 @@ SCHEMA TO RETURN (Valid JSON only):
     );
   }
 }
+

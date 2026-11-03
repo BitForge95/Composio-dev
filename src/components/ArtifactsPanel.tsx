@@ -156,3 +156,4 @@ export function ArtifactsPanel({ artifacts, appName }: ArtifactsPanelProps) {
     </div>
   );
 }
+

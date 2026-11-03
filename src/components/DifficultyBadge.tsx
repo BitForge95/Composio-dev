@@ -40,3 +40,4 @@ export function DifficultyBadge({ difficulty, className = '', showIcon = true }:
     </span>
   );
 }
+

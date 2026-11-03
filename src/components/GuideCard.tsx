@@ -103,3 +103,4 @@ export function GuideCard({ guide }: GuideCardProps) {
     </div>
   );
 }
+

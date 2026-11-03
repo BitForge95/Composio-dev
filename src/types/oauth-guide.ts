@@ -105,3 +105,4 @@ export interface InvestigateApiResponse {
   telemetry?: InvestigationTelemetry;
   error?: string;
 }
+
